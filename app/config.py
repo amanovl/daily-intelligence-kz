@@ -61,7 +61,7 @@ class Settings:
     telegram_chat_id: str = ""
     telegram_allowed_user_id: str = ""
     timezone: str = "Asia/Almaty"
-    daily_send_time: str = "11:30"
+    daily_send_time: str = "11:40"
     dry_run: bool = True
     log_level: str = "INFO"
     state_dir: Path = ROOT / "state"
@@ -82,7 +82,7 @@ class Settings:
             telegram_chat_id=_get(env, "TELEGRAM_CHAT_ID", ""),
             telegram_allowed_user_id=_get(env, "TELEGRAM_ALLOWED_USER_ID", ""),
             timezone=_get(env, "TIMEZONE", "Asia/Almaty"),
-            daily_send_time=_get(env, "DAILY_SEND_TIME", "11:30"),
+            daily_send_time=_get(env, "DAILY_SEND_TIME", "11:40"),
             dry_run=_get_bool(env, "DRY_RUN", True),
             log_level=_get(env, "LOG_LEVEL", "INFO").upper(),
             state_dir=Path(_get(env, "STATE_DIR", str(ROOT / "state"))),

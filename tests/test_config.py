@@ -10,7 +10,7 @@ def test_defaults_are_safe():
     settings = Settings.load(env={})
     assert settings.dry_run is True
     assert settings.timezone == "Asia/Almaty"
-    assert settings.daily_send_time == "11:30"
+    assert settings.daily_send_time == "11:40"
     assert settings.deepseek_model == "deepseek-ai/deepseek-v4.1-flash-1017"
     assert settings.deepseek_fallback_model == "zai-org/glm-5.3-flash"
     assert settings.deepseek_api_key == ""

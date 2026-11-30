@@ -20,7 +20,7 @@
 
 on:
   schedule:
-    - cron: "30 6 * * *"
+    - cron: "40 6 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -83,7 +83,7 @@ jobs:
           DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek-ai/deepseek-v4.1-flash-1017' }}
           DEEPSEEK_FALLBACK_MODEL: ${{ vars.DEEPSEEK_FALLBACK_MODEL || 'zai-org/glm-5.3-flash' }}
           TIMEZONE: Asia/Almaty
-          DAILY_SEND_TIME: "11:30"
+          DAILY_SEND_TIME: "11:40"
           DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
           ASR_MODEL: ${{ vars.ASR_MODEL || 'medium' }}
           ASR_BEAM_SIZE: "1"
