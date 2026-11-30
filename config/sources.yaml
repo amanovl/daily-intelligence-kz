@@ -1,0 +1,82 @@
+# Стартовый перечень доменов. Это кандидаты, а не безусловная гарантия надёжности.
+# Реализующий агент должен проверять конкретные публикации, даты, авторов и первоисточники.
+
+kazakhstan_primary:
+  - https://akorda.kz
+  - https://gov.kz
+  - https://nationalbank.kz
+  - https://stat.gov.kz
+  - https://astanahub.com
+  - https://digital.gov.kz
+  - https://aifc.kz
+
+kazakhstan_media:
+  - https://inform.kz
+  - https://kursiv.media
+  - https://kapital.kz
+  - https://atamekenbusiness.kz
+  - https://vlast.kz
+  - https://tengrinews.kz
+
+international_news:
+  - https://www.reuters.com
+  - https://apnews.com
+  - https://www.bbc.com/news
+  - https://www.ft.com
+  - https://www.bloomberg.com
+
+ai_and_technology_primary:
+  - https://openai.com/news
+  - https://www.anthropic.com/news
+  - https://blog.google/technology/ai
+  - https://deepseek.com
+  - https://api-docs.deepseek.com
+  - https://ai.meta.com/blog
+  - https://blogs.nvidia.com
+  - https://huggingface.co/blog
+  - https://github.blog
+  - https://github.com
+  - https://modelcontextprotocol.io
+  - https://opencode.ai
+  - https://n8n.io/blog
+
+ai_video_and_creation:
+  - https://www.comfy.org
+  - https://ffmpeg.org
+  - https://fal.ai
+  - https://higgsfield.ai
+  - https://github.com
+
+source_rules:
+  - "Приоритет у первоисточника, официального документа, changelog или релизной заметки."
+  - "Новостные агентства и деловые редакции нужны для независимого контекста и последствий."
+  - "Профильные авторы и социальные сети могут обнаружить интересный кейс, но не должны быть единственным подтверждением большого факта."
+  - "Не выдумывать RSS URL. Если RSS не обнаружен, использовать web search/read или явно сообщить о недоступности."
+  - "Отслеживать дату события отдельно от даты публикации."
+
+# Домены, которым при ранжировании добавляется приоритет.
+primary_domains:
+  - akorda.kz
+  - gov.kz
+  - nationalbank.kz
+  - stat.gov.kz
+  - astanahub.com
+  - digital.gov.kz
+  - aifc.kz
+  - openai.com
+  - anthropic.com
+  - blog.google
+  - deepseek.com
+  - nvidia.com
+
+# RSS-ленты проверены вручную (HTTP 200 + валидный XML) 30.11.2026.
+# Список намеренно короткий: битые ленты только засоряют лог.
+rss_feeds:
+  - https://tengrinews.kz/news.rss
+  - https://kapital.kz/feed
+  - https://kursiv.media/feed
+  - https://openai.com/news/rss.xml
+  - https://blog.google/technology/ai/rss/
+  - https://huggingface.co/blog/feed.xml
+  - https://github.blog/feed/
+

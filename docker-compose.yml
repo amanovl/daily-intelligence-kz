@@ -1,0 +1,24 @@
+# Вариант для VPS или домашнего сервера. Для GitHub Actions не нужен.
+services:
+  digest:
+    build: .
+    env_file: .env
+    volumes:
+      - ./state:/app/state
+    restart: "no"
+
+  bot:
+    build: .
+    env_file: .env
+    volumes:
+      - ./state:/app/state
+    command: ["python", "-m", "app.bot"]
+    restart: unless-stopped
+
+  scheduler:
+    build: .
+    env_file: .env
+    volumes:
+      - ./state:/app/state
+    command: ["sh", "-c", "while true; do python -m app.cli run || true; sleep 3600; done"]
+    restart: unless-stopped

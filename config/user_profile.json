@@ -1,0 +1,76 @@
+{
+  "agent_name": "DAILY INTELLIGENCE KZ",
+  "language": "ru",
+  "country_focus": ["Казахстан", "Центральная Азия", "мир"],
+  "timezone": "Asia/Almaty",
+  "delivery": {
+    "channel": "telegram_private_chat",
+    "frequency": "daily",
+    "time": "12:15",
+    "time_note": "Унаследовано из ранее выбранного времени новостной сводки; можно изменить.",
+    "format": "long_form_text",
+    "generated_images": false,
+    "include_source_links": true,
+    "include_original_video_links_when_useful": true,
+    "telegram_chunk_target_chars": 3700,
+    "max_telegram_message_chars": 4096
+  },
+  "editorial_preferences": {
+    "style": "Дружелюбное, ясное и содержательное объяснение; как подробный устный рассказ компетентного собеседника.",
+    "read_aloud_friendly": true,
+    "prefer_explanations_over_headlines": true,
+    "prefer_concrete_numbers": true,
+    "explain_cause_and_effect": true,
+    "avoid_excessive_bullet_lists": true,
+    "avoid_clickbait": true,
+    "avoid_repetitions": true,
+    "do_not_pad_quiet_days": true,
+    "volume_guidance": "На насыщенный день ориентир 30000–45000 символов, иногда больше; это не обязательная квота. Важные объяснения не сокращать ради краткости, но не добавлять воду.",
+    "date_heading": true,
+    "event_date_and_publication_date_separate": true
+  },
+  "topic_priorities": [
+    {
+      "id": "kazakhstan_world_economy",
+      "priority": 1,
+      "topics": ["экономика Казахстана", "мировая экономика", "инфляция", "тенге", "бюджет", "инвестиции", "Национальный банк", "инфраструктура", "энергетика", "логистика", "Центральная Азия", "международная торговля", "цифровая инфраструктура"]
+    },
+    {
+      "id": "ai_models_and_industry",
+      "priority": 2,
+      "topics": ["новые AI-модели", "релизы", "OpenAI", "Anthropic", "Google", "DeepSeek", "Qwen", "Meta", "NVIDIA", "мультимодальность", "API", "контекстные окна", "вычисления", "дата-центры", "казахстанские AI-проекты"]
+    },
+    {
+      "id": "ai_automation_engineer",
+      "priority": 3,
+      "topics": ["AI-агенты", "agent harness", "OpenCode", "Codex", "Claude Code", "GitHub Copilot", "MCP", "n8n", "skills", "оркестрация", "инструменты", "память агентов", "автоматизация бизнес-процессов", "JSON", "HTTP", "API", "Git"]
+    },
+    {
+      "id": "ai_video_and_editing",
+      "priority": 4,
+      "topics": ["Seedance", "WAN", "ComfyUI", "OpenMontage", "FFmpeg", "HyperFrames", "Mago Studio", "Higgsfield", "fal.ai", "AI-видео", "генерация изображений", "автоматизация монтажа", "облачная генерация", "локальная генерация"]
+    },
+    {
+      "id": "high_signal_examples",
+      "priority": 5,
+      "topics": ["вирусные технологические примеры", "необычные AI-демонстрации", "реальные кейсы автоматизации", "важные видео и первоисточники"]
+    }
+  ],
+  "source_policy": {
+    "prefer_primary_sources": true,
+    "independent_confirmation_for_major_claims": true,
+    "target_independent_sources": 2,
+    "mark_rumors_and_forecasts": true,
+    "verify_numbers_and_dates": true,
+    "deduplicate_history_days": 365,
+    "archive_is_not_current_news": true
+  },
+  "excluded_or_deemphasized": [
+    "новости ради количества",
+    "повторные пресс-релизы",
+    "мелкие обновления без практического эффекта",
+    "неподтверждённые слухи как факты",
+    "автоматически сгенерированные изображения для сводки",
+    "поверхностный список заголовков без объяснения"
+  ]
+}

@@ -1,0 +1,89 @@
+name: Daily digest
+
+# Бесплатный запуск без сервера.
+# GitHub Actions cron всегда в UTC. Asia/Almaty = UTC+5 круглый год (без перехода на летнее время),
+# поэтому 12:15 по Алматы = 07:15 UTC.
+# ВАЖНО: GitHub может задержать запуск на 10-60 минут в час пик.
+# Если нужно точное время — уменьшите задержку через workflow_dispatch или используйте VPS (см. README).
+
+on:
+  schedule:
+    - cron: "15 7 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Пересобрать, даже если выпуск уже был"
+        type: boolean
+        default: false
+
+concurrency:
+  group: daily-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Зависимости
+        run: pip install -r requirements.txt
+
+      - name: Восстановить состояние
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: intel-state-${{ github.run_id }}
+          restore-keys: |
+            intel-state-
+
+      - name: Собрать и отправить выпуск
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ALLOWED_USER_ID: ${{ secrets.TELEGRAM_ALLOWED_USER_ID }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek-flash' }}
+          TIMEZONE: Asia/Almaty
+          DAILY_SEND_TIME: "12:15"
+          DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
+          LOG_LEVEL: INFO
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            python -m app.cli run --force
+          else
+            python -m app.cli run
+          fi
+
+      - name: Сохранить выпуск как артефакт
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ github.run_number }}
+          path: |
+            state/intel.db
+            state/*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Уведомить об ошибке
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d chat_id="${TELEGRAM_CHAT_ID}" \
+              --data-urlencode text="DAILY INTELLIGENCE KZ: выпуск сегодня не собран. Смотри лог: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
