@@ -39,6 +39,12 @@ jobs:
       - name: Зависимости
         run: pip install -r requirements.txt
 
+      - name: yt-dlp и ffmpeg (для YouTube)
+        run: |
+          pip install --upgrade yt-dlp
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          yt-dlp --version
+
       - name: Восстановить состояние
         uses: actions/cache@v4
         with:

@@ -37,6 +37,7 @@ class DigestResult:
     input_tokens: int = 0
     output_tokens: int = 0
     text: str = ""
+    videos: int = 0
 
 
 def date_label(day: date) -> str:
@@ -122,6 +123,14 @@ class Orchestrator:
             text = writer.review(text)
             budget.add(*_drain(client))
 
+            stage = "youtube"
+            video_block, video_matches = self._build_video_block(
+                client, stories, profile, system_prompt
+            )
+            budget.add(*_drain(client))
+            if video_block:
+                text = f"{text}\n\n{video_block}"
+
             stage = "format"
             parts = chunk_for_telegram(text, int(profile.get("delivery", {}).get("telegram_chunk_target_chars", 3700)))
             if not parts:
@@ -129,6 +138,10 @@ class Orchestrator:
 
             for story in stories:
                 self.store.save_story(day, story)
+            for match in video_matches:
+                self.store.save_video(day, match.video.video_id, match.video.url,
+                                      match.video.title, match.video.channel,
+                                      match.video.duration, match.chapters)
             self.store.save_digest(
                 day, "built", parts, settings.deepseek_model, budget.used_input, budget.used_output
             )
@@ -140,13 +153,64 @@ class Orchestrator:
             return DigestResult(
                 day=day, parts=parts, stories=len(stories), articles=len(candidates),
                 model=settings.deepseek_model, input_tokens=budget.used_input,
-                output_tokens=budget.used_output, text=text,
+                output_tokens=budget.used_output, text=text, videos=len(video_matches),
             )
         except Exception as exc:
             self.store.finish_run(run_id, "failed", stage=stage, error=str(exc)[:1000])
             raise
         finally:
             client.close()
+
+    def _build_video_block(self, client: DeepSeekClient, stories, profile: dict, system_prompt: str):
+        """Ищет видео по сюжетам сводки, строит главы по таймкодам."""
+        from app.collectors import youtube
+        from app.pipeline.youtube_link import (
+            build_chapters, match_videos, render_videos, video_queries,
+        )
+
+        if not youtube.available():
+            log.warning("YouTube: yt-dlp не установлен — блок видео пропущен")
+            return "", []
+        if not stories:
+            return "", []
+
+        queries = video_queries(stories, profile, day_label=date_label(self.today()))
+        videos = youtube.search_videos(queries, per_query=8, max_days=3)
+        if not videos:
+            log.info("YouTube: ничего не найдено за последние дни")
+            return "", []
+
+        videos = youtube.filter_fresh(youtube.enrich_all(videos), max_days=7)
+        if not videos:
+            log.info("YouTube: все найденные видео старше недели")
+            return "", []
+
+        matches = match_videos(client, stories, videos)
+        if not matches:
+            return "", []
+
+        from app.pipeline.youtube_link import profile_keywords, topic_relevance, transcript_usable
+
+        keywords = profile_keywords(profile)
+        usable = []
+        for match in matches:
+            segments = youtube.fetch_transcript(match.video)
+            ok, reason = transcript_usable(segments)
+            if not ok:
+                log.info("YouTube: %s пропущено — %s", match.video.video_id, reason)
+                continue
+            score = topic_relevance(segments, keywords)
+            log.info("YouTube: %s релевантность профилю %.0f%%", match.video.video_id, score * 100)
+            usable.append(match)
+        if not usable:
+            log.info("YouTube: ни одного видео с годной расшифровкой")
+            return "", []
+
+        for match in usable:
+            build_chapters(client, match, stories)
+
+        block = render_videos(usable)
+        return block, usable
 
     def deliver(self, result: DigestResult) -> int:
         from app.delivery.telegram import TelegramClient

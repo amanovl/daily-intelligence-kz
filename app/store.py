@@ -91,11 +91,29 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS videos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT,
+    channel TEXT,
+    duration INTEGER,
+    chapters TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (day, video_id)
+);
 """
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _json(value) -> str:
+    import json
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -177,6 +195,23 @@ class Store:
         )
         self.conn.commit()
         return int(cur.lastrowid)
+
+    def save_video(self, day: str, video_id: str, url: str, title: str,
+                   channel: str, duration: int, chapters: list[dict]) -> None:
+        self.conn.execute(
+            """INSERT INTO videos (day, video_id, url, title, channel, duration, chapters, created_at)
+               VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(day, video_id) DO UPDATE SET
+                 url=excluded.url, title=excluded.title, channel=excluded.channel,
+                 duration=excluded.duration, chapters=excluded.chapters""",
+            (day, video_id, url, title, channel, duration, _json(chapters), _now_iso()),
+        )
+        self.conn.commit()
+
+    def videos_for_day(self, day: str) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            "SELECT * FROM videos WHERE day = ? ORDER BY id", (day,)
+        ).fetchall())
 
     def story_titles(self, within_days: int = 30) -> list[str]:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).date().isoformat()
