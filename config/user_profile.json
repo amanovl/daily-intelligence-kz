@@ -3,6 +3,12 @@
   "language": "ru",
   "country_focus": ["Казахстан", "Центральная Азия", "мир"],
   "timezone": "Asia/Almaty",
+  "youtube_channels": [
+    "UCnAFKvDuqBGkIfV8Vn0J_CQ",
+    "UCh0n6K9K5WrMZ8pgwI5aiZg",
+    "UCTI_-Eu_ZUQyYR4DwyD5odw",
+    "UCcbRTwkgby7JlrDXoVYg2GA"
+  ],
   "delivery": {
     "channel": "telegram_private_chat",
     "frequency": "daily",

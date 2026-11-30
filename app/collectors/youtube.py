@@ -10,6 +10,7 @@ import logging
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ class Video:
     url: str
     published_at: datetime | None = None
     transcript: list[tuple[int, str]] | None = None
+    transcript_source: str = ""  # "subtitles" | "asr" | ""
 
     @property
     def url_key(self) -> str:
@@ -43,22 +45,39 @@ class Video:
         return self.published_at.date().isoformat() if self.published_at else None
 
 
+def yt_dlp_command() -> list[str] | None:
+    """Команда запуска yt-dlp.
+
+    Приоритет у модуля в текущем окружении: пакетный exe в PATH может быть
+    устаревшим и давать 403 при скачивании аудио.
+    """
+    try:
+        import yt_dlp  # noqa: F401
+
+        return [sys.executable, "-m", "yt_dlp"]
+    except ImportError:
+        pass
+    exe = shutil.which("yt-dlp")
+    return [exe] if exe else None
+
+
 def yt_dlp_path() -> str | None:
+    """Совместимость: путь к исполняемому yt-dlp, если он есть."""
     return shutil.which("yt-dlp")
 
 
 def available() -> bool:
-    return yt_dlp_path() is not None
+    return yt_dlp_command() is not None
 
 
 def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess | None:
-    exe = yt_dlp_path()
-    if not exe:
+    cmd = yt_dlp_command()
+    if not cmd:
         log.warning("yt-dlp не найден — поиск видео пропущен")
         return None
     try:
         return subprocess.run(
-            [exe, *args],
+            [*cmd, *args],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=timeout,
         )
@@ -134,6 +153,57 @@ def enrich_metadata(video: Video) -> Video:
     return video
 
 
+def list_channel_videos(channel_id: str, limit: int = 12) -> list[Video]:
+    """Свежие видео канала (без API-ключа)."""
+    result = _run(
+        ["--flat-playlist", "--dump-single-json", "--playlist-end", str(limit),
+         "--no-warnings", f"https://www.youtube.com/channel/{channel_id}/videos"],
+        SEARCH_TIMEOUT,
+    )
+    if not result or result.returncode != 0 or not result.stdout.strip():
+        return []
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return []
+    videos: list[Video] = []
+    for entry in data.get("entries") or []:
+        video_id = entry.get("id")
+        if not video_id:
+            continue
+        videos.append(Video(
+            video_id=video_id,
+            title=(entry.get("title") or "").strip(),
+            channel=(entry.get("channel") or data.get("channel") or "").strip(),
+            duration=int(entry.get("duration") or 0),
+            url=f"https://www.youtube.com/watch?v={video_id}",
+        ))
+    return videos
+
+
+def collect_channel_videos(channel_ids: list[str], limit: int = 12) -> list[Video]:
+    """Собирает свежие видео со всех отслеживаемых каналов."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    found: dict[str, Video] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for batch in pool.map(lambda cid: list_channel_videos(cid, limit), channel_ids):
+            for video in batch:
+                found.setdefault(video.video_id, video)
+    log.info("YouTube: собрано %s видео с %s каналов", len(found), len(channel_ids))
+    return list(found.values())
+
+
+def is_news_broadcast(title: str) -> bool:
+    """Похоже ли видео на ежедневный новостной выпуск."""
+    text = title.lower()
+    markers = (
+        "новост", "жаңалық", "news", "басты", "top news", "main news",
+        "итоги", "обзор", "выпуск", "broadcast", "edition", "сводка",
+    )
+    return any(marker in text for marker in markers)
+
+
 def enrich_all(videos: list[Video], max_workers: int = 4) -> list[Video]:
     """Параллельно уточняет даты и длительности: поиск их не отдаёт."""
     from concurrent.futures import ThreadPoolExecutor
@@ -178,7 +248,33 @@ def fetch_transcript(video: Video, langs: str = "ru.*,en.*") -> list[tuple[int, 
         files.sort(key=lambda p: (".ru" not in p.name, len(p.name)))
         segments = _parse_json3(files[0])
         video.transcript = segments
+        video.transcript_source = "subtitles"
         return segments
+
+
+def fetch_transcript_with_asr(video: Video, use_asr: bool = True) -> list[tuple[int, str]]:
+    """Субтитры, а если их нет — собственная расшифровка через faster-whisper.
+
+    У части каналов (24kz) субтитры отключены полностью, поэтому без ASR
+    их выпуски недоступны. ASR включается только как резерв: он дорог по CPU.
+    """
+    segments = fetch_transcript(video)
+    if segments:
+        return segments
+    if not use_asr:
+        return []
+    from app.collectors import asr
+
+    if not asr.available():
+        log.info("YouTube: субтитров нет, ASR недоступен")
+        return []
+    log.info("YouTube: субтитров нет у %s — включаю ASR", video.video_id)
+    result = asr.transcribe_url(video.url, duration_hint=video.duration)
+    if result is None:
+        return []
+    video.transcript = result.segments
+    video.transcript_source = "asr"
+    return result.segments
 
 
 def _parse_json3(path: Path) -> list[tuple[int, str]]:

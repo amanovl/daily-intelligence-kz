@@ -36,6 +36,29 @@ MATCH_PROMPT = """Ты — редактор, который собирает в�
 {videos}
 """
 
+SEGMENT_PROMPT = """Ты — редактор новостного выпуска. Ниже расшифровка видео с таймкодами.
+Разбей выпуск на сюжеты — как в новостной программе.
+
+Правила:
+- каждый сюжет — отдельная тема: событие, решение, происшествие, репортаж;
+- начало и конец — по таймкодам расшифровки, не выдумывай время;
+- не делай глав длиннее 10 минут: длинные блоки дроби по подтемам;
+- пропускай рекламу, погоду, анонсы и проходные фразы ведущего;
+- заголовок — коротко и по сути, до 70 символов;
+- summary — одна-две фразы: что именно произошло и почему это важно;
+- порядок — по времени в видео;
+- если в выпуске меньше трёх реальных сюжетов, верни только их.
+
+Ответ строго JSON:
+{{"chapters": [{{"title": "...", "start": "M:SS", "end": "M:SS", "summary": "..."}}]}}
+
+Видео: {title} ({channel})
+Длительность: {duration}
+
+Расшифровка:
+{transcript}
+"""
+
 CHAPTERS_PROMPT = """Ты — монтажёр-редактор. Ниже расшифровка YouTube-видео с таймкодами
 и список сюжетов новостной сводки. Найди в расшифровке, где именно говорится о каждом сюжете.
 
@@ -60,6 +83,77 @@ CHAPTERS_PROMPT = """Ты — монтажёр-редактор. Ниже рас
 """
 
 MIN_OVERLAP_WORDS = 2
+
+
+def segment_broadcast(client: DeepSeekClient, video: Video) -> list[dict]:
+    """Разбивает новостной выпуск на сюжеты по таймкодам.
+
+    Это главный режим: видео первично, текст сводки строится из этих сюжетов.
+    Модель видит расшифровку с отметками времени и возвращает главы.
+    """
+    if not video.transcript:
+        return []
+    transcript = transcript_to_text(video.transcript, max_chars=120_000)
+    prompt = SEGMENT_PROMPT.format(
+        title=video.title,
+        channel=video.channel or "неизвестен",
+        duration=format_timestamp(video.duration * 1000),
+        transcript=transcript,
+    )
+    try:
+        result = client.chat(
+            [{"role": "user", "content": prompt}],
+            thinking=True, json_mode=True, temperature=0.1,
+        )
+        data = extract_json(result.text)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Разметка выпуска %s не удалась: %s", video.video_id, exc)
+        return []
+
+    total = video.duration or 0
+    chapters: list[dict] = []
+    for raw in data.get("chapters", []):
+        start = _to_seconds(raw.get("start"))
+        end = _to_seconds(raw.get("end"))
+        title = str(raw.get("title") or "").strip()
+        if start is None or end is None or not title or end <= start:
+            continue
+        if total and start >= total:
+            continue
+        end = min(end, total) if total else end
+        chapters.append({
+            "title": title,
+            "start": start,
+            "end": end,
+            "start_label": format_timestamp(start * 1000),
+            "end_label": format_timestamp(end * 1000),
+            "summary": str(raw.get("summary") or "").strip(),
+            "link": f"{video.url}&t={start}s",
+        })
+    chapters.sort(key=lambda c: c["start"])
+    log.info("YouTube: %s размечен на %s сюжетов", video.video_id, len(chapters))
+    return chapters
+
+
+def render_broadcast(matches: list[VideoMatch]) -> str:
+    """Основной блок выпуска: видео и что в нём с какой минуты."""
+    blocks: list[str] = []
+    for idx, match in enumerate(matches, start=1):
+        video = match.video
+        head = [f"{idx}. {video.title}"]
+        meta = [x for x in (video.channel, format_timestamp(video.duration * 1000) if video.duration else "",
+                            f"опубликовано {video.published_day}" if video.published_day else "") if x]
+        if meta:
+            head.append(" · ".join(meta))
+        head.append(video.url)
+        for ch in match.chapters:
+            head.append("")
+            head.append(f"{ch['start_label']}–{ch['end_label']} — {ch['title']}")
+            if ch.get("summary"):
+                head.append(f"   {ch['summary']}")
+            head.append(f"   {ch['link']}")
+        blocks.append("\n".join(head))
+    return "\n\n".join(blocks)
 
 
 def video_queries(stories: list[Story], profile: dict, day_label: str = "") -> list[str]:

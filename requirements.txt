@@ -3,3 +3,11 @@ PyYAML>=6.0
 tzdata>=2024.1
 pytest>=8.0
 respx>=0.21
+
+# YouTube: поиск, метаданные, субтитры
+yt-dlp>=2026.11.23
+
+# Транскрибация видео без субтитров (24kz и подобные).
+# av<14 обязателен: faster-whisper передаёт metadata_errors, которого нет в av 14+.
+faster-whisper>=1.0
+av>=13.1,<14

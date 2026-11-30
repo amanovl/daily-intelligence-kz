@@ -12,6 +12,7 @@ import yaml
 
 from app.budget import Budget
 from app.collectors.news import NewsCollector
+from app.collectors.youtube import Video
 from app.config import Settings
 from app.deepseek import DeepSeekClient
 from app.pipeline.evidence import EvidenceCollector
@@ -96,40 +97,59 @@ class Orchestrator:
             ranked = rank(unique, settings.min_relevance, sources)
             candidates = [a for a in ranked if not self.store.article_seen(a.url)]
             log.info("Кандидатов: %s → после дедупликации %s → новых %s", len(raw), len(unique), len(candidates))
-            if not candidates:
-                raise RuntimeError("Не найдено новых материалов за период")
             for art in candidates[:60]:
                 self.store.upsert_article(art)
 
+            # Сюжеты из прессы нужны только как контекст к видео и как резерв.
+            # Их отсутствие не должно останавливать выпуск: видео важнее.
             evidence = EvidenceCollector(client, self.store)
             stage = "cluster"
-            stories = evidence.build_stories(candidates[:40], self.store.story_titles(30))
-            budget.add(*_drain(client))
-            if not stories:
-                raise RuntimeError("Модель не выделила сюжетов")
+            stories = []
+            if candidates:
+                stories = evidence.build_stories(candidates[:40], self.store.story_titles(30))
+                budget.add(*_drain(client))
+            if stories:
+                stage = "verify"
+                stories = evidence.verify(stories, max_stories=8)
+                budget.add(*_drain(client))
+            else:
+                log.info("Сюжетов из прессы нет — работаем только по видео")
 
-            stage = "verify"
-            stories = evidence.verify(stories, max_stories=8)
+            stage = "videos"
+            video_digest = self._collect_video_digest(client, profile)
             budget.add(*_drain(client))
+            if not video_digest.has_content:
+                log.warning("Видео за сутки не найдено — собираю текстовую сводку")
+                video_digest = None
 
-            stage = "write"
-            writer = DigestWriter(client, system_prompt, profile)
-            text, usage = writer.write(stories, now, date_label(now.date()))
-            budget.add(*_drain(client))
-            if not text.strip():
-                raise RuntimeError("Модель вернула пустой выпуск")
+            if video_digest is not None:
+                # Видео первично: текст — навигация по нему
+                from app.pipeline.video_first import render_video_digest
 
-            stage = "review"
-            text = writer.review(text)
-            budget.add(*_drain(client))
+                text = render_video_digest(video_digest)
+                if not text.strip():
+                    raise RuntimeError("Не удалось собрать видеосводку")
+                # Дополняем контекстом из статей, если он есть
+                stage = "context"
+                context_notes = self._build_context_notes(client, stories, video_digest)
+                budget.add(*_drain(client))
+                if context_notes:
+                    text = f"{text}\n\n{context_notes}"
+            else:
+                stage = "write"
+                if not stories:
+                    raise RuntimeError(
+                        "Ни видео, ни материалов прессы за сутки — выпуск собрать не из чего"
+                    )
+                writer = DigestWriter(client, system_prompt, profile)
+                text, usage = writer.write(stories, now, date_label(now.date()))
+                budget.add(*_drain(client))
+                if not text.strip():
+                    raise RuntimeError("Модель вернула пустой выпуск")
 
-            stage = "youtube"
-            video_block, video_matches = self._build_video_block(
-                client, stories, profile, system_prompt
-            )
-            budget.add(*_drain(client))
-            if video_block:
-                text = f"{text}\n\n{video_block}"
+                stage = "review"
+                text = writer.review(text)
+                budget.add(*_drain(client))
 
             stage = "format"
             parts = chunk_for_telegram(text, int(profile.get("delivery", {}).get("telegram_chunk_target_chars", 3700)))
@@ -138,10 +158,11 @@ class Orchestrator:
 
             for story in stories:
                 self.store.save_story(day, story)
-            for match in video_matches:
-                self.store.save_video(day, match.video.video_id, match.video.url,
-                                      match.video.title, match.video.channel,
-                                      match.video.duration, match.chapters)
+            if video_digest is not None:
+                for match in video_digest.matches:
+                    self.store.save_video(day, match.video.video_id, match.video.url,
+                                          match.video.title, match.video.channel,
+                                          match.video.duration, match.chapters)
             self.store.save_digest(
                 day, "built", parts, settings.deepseek_model, budget.used_input, budget.used_output
             )
@@ -153,7 +174,8 @@ class Orchestrator:
             return DigestResult(
                 day=day, parts=parts, stories=len(stories), articles=len(candidates),
                 model=settings.deepseek_model, input_tokens=budget.used_input,
-                output_tokens=budget.used_output, text=text, videos=len(video_matches),
+                output_tokens=budget.used_output, text=text,
+                videos=len(video_digest.matches) if video_digest else 0,
             )
         except Exception as exc:
             self.store.finish_run(run_id, "failed", stage=stage, error=str(exc)[:1000])
@@ -161,56 +183,83 @@ class Orchestrator:
         finally:
             client.close()
 
-    def _build_video_block(self, client: DeepSeekClient, stories, profile: dict, system_prompt: str):
-        """Ищет видео по сюжетам сводки, строит главы по таймкодам."""
+    def _collect_video_digest(self, client: DeepSeekClient, profile: dict):
+        """Находит новостные выпуски за сутки и размечает их по таймкодам."""
         from app.collectors import youtube
-        from app.pipeline.youtube_link import (
-            build_chapters, match_videos, render_videos, video_queries,
-        )
+        from app.pipeline.video_first import build_video_digest
 
         if not youtube.available():
-            log.warning("YouTube: yt-dlp не установлен — блок видео пропущен")
-            return "", []
-        if not stories:
-            return "", []
+            log.warning("YouTube: yt-dlp недоступен — видео пропущены")
+            return _empty_digest()
 
-        queries = video_queries(stories, profile, day_label=date_label(self.today()))
-        videos = youtube.search_videos(queries, per_query=8, max_days=3)
+        channels = [str(c).strip() for c in (profile.get("youtube_channels") or []) if c]
+        videos: list[Video] = []
+        if channels:
+            videos = youtube.collect_channel_videos(channels, limit=15)
+            videos = [v for v in videos if youtube.is_news_broadcast(v.title)]
+            log.info("YouTube: новостных выпусков на каналах %s", len(videos))
+
         if not videos:
-            log.info("YouTube: ничего не найдено за последние дни")
-            return "", []
+            log.info("YouTube: на отслеживаемых каналах выпусков нет")
+            return _empty_digest()
 
-        videos = youtube.filter_fresh(youtube.enrich_all(videos), max_days=7)
+        # Свежесть: выпуск за последние сутки, с запасом на часовые пояса
+        videos = youtube.filter_fresh(youtube.enrich_all(videos), max_days=2)
+        videos = [v for v in videos if v.duration and v.duration > 120]
         if not videos:
-            log.info("YouTube: все найденные видео старше недели")
-            return "", []
+            log.info("YouTube: свежих выпусков нет")
+            return _empty_digest()
 
-        matches = match_videos(client, stories, videos)
-        if not matches:
-            return "", []
+        # Самые длинные — обычно полные выпуски, короткие — отдельные сюжеты
+        videos.sort(key=lambda v: (v.published_day or "", v.duration), reverse=True)
+        return build_video_digest(client, videos)
 
-        from app.pipeline.youtube_link import profile_keywords, topic_relevance, transcript_usable
+    def _build_context_notes(self, client: DeepSeekClient, stories, video_digest) -> str:
+        """Короткий текстовый контекст к событиям из видео.
 
-        keywords = profile_keywords(profile)
-        usable = []
-        for match in matches:
-            segments = youtube.fetch_transcript(match.video)
-            ok, reason = transcript_usable(segments)
-            if not ok:
-                log.info("YouTube: %s пропущено — %s", match.video.video_id, reason)
+        Не пересказывает видео, а добавляет то, чего в нём нет: цифры, фон,
+        реакцию официальных органов — по материалам из RSS.
+        """
+        from app.pipeline.video_first import CONTEXT_PROMPT
+
+        if not stories or not video_digest.events:
+            return ""
+
+        event_titles = [e.title for e in video_digest.events]
+        payload = [{"title": s.title, "summary": s.summary[:300],
+                    "sources": s.domains[:3]} for s in stories[:12]]
+        prompt = CONTEXT_PROMPT.format(
+            events="\n".join(f"- {t}" for t in event_titles),
+            stories=_json_dump(payload),
+        )
+        try:
+            result = client.chat(
+                [{"role": "user", "content": prompt}],
+                thinking=False, json_mode=True, temperature=0.2,
+            )
+            from app.deepseek import extract_json
+
+            data = extract_json(result.text)
+        except Exception as exc:  # noqa: BLE001
+            log.info("Контекст к видео не собран (%s)", exc)
+            return ""
+
+        items = data.get("notes") or []
+        if not items:
+            return ""
+        lines = ["ЧТО ДОБАВИТЬ К ВИДЕО"]
+        for item in items[:8]:
+            event = str(item.get("event") or "").strip()
+            note = str(item.get("note") or "").strip()
+            if not event or not note:
                 continue
-            score = topic_relevance(segments, keywords)
-            log.info("YouTube: %s релевантность профилю %.0f%%", match.video.video_id, score * 100)
-            usable.append(match)
-        if not usable:
-            log.info("YouTube: ни одного видео с годной расшифровкой")
-            return "", []
-
-        for match in usable:
-            build_chapters(client, match, stories)
-
-        block = render_videos(usable)
-        return block, usable
+            lines.append("")
+            lines.append(f"{event}")
+            lines.append(f"   {note}")
+            sources = item.get("sources") or []
+            if sources:
+                lines.append("   " + ", ".join(str(s) for s in sources[:3]))
+        return "\n".join(lines) if len(lines) > 1 else ""
 
     def deliver(self, result: DigestResult) -> int:
         from app.delivery.telegram import TelegramClient
@@ -251,3 +300,14 @@ def _drain(client: DeepSeekClient) -> tuple[int, int]:
     client.total_input_tokens = 0
     client.total_output_tokens = 0
     return input_tokens, output_tokens
+
+
+def _empty_digest():
+    """Пустой результат сбора видео."""
+    from app.pipeline.video_first import VideoDigest
+
+    return VideoDigest()
+
+
+def _json_dump(value) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=1)
