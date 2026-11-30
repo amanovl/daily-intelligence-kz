@@ -162,6 +162,19 @@ class Orchestrator:
         return sent
 
     def run_once(self, force: bool = False) -> DigestResult:
+        # Если выпуск уже собран, но не доставлен — досылаем сохранённые части,
+        # а не генерируем новый текст: иначе отправленное и новое разойдутся.
+        day = self.today().isoformat()
+        status = self.store.digest_status(day)
+        if not force and status == "built":
+            saved = self.store.saved_parts(day)
+            if saved:
+                log.info("Найден недоставленный выпуск за %s — продолжаю доставку", day)
+                result = DigestResult(day=day, parts=saved)
+                if not self.settings.dry_run:
+                    self.deliver(result)
+                return result
+
         result = self.build_digest(force=force)
         if not self.settings.dry_run:
             self.deliver(result)
