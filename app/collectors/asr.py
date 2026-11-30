@@ -26,6 +26,13 @@ _model = None
 _model_name: str | None = None
 
 
+def reset_model() -> None:
+    """Сбрасывает загруженную модель — нужно при переключении на CPU."""
+    global _model, _model_name
+    _model = None
+    _model_name = None
+
+
 def available() -> bool:
     """Есть ли faster-whisper и yt-dlp."""
     try:
@@ -37,20 +44,77 @@ def available() -> bool:
     return yt_dlp_command() is not None
 
 
-def _load_model(name: str):
+def _add_cuda_dlls() -> None:
+    """Добавляет каталоги CUDA-библиотек из пакетов nvidia в PATH (Windows).
+
+    faster-whisper на Windows не находит cublas64_12.dll и cudnn64_9.dll,
+    хотя они уже лежат в site-packages. Без этого CUDA тихо падает на CPU.
+    """
+    if os.name != "nt":
+        return
+    import site
+
+    candidates: list[Path] = []
+    for root in site.getsitepackages() + [site.getusersitepackages()]:
+        base = Path(root) / "nvidia"
+        if not base.is_dir():
+            continue
+        for lib in ("cublas", "cudnn", "cuda_nvrtc", "cuda_runtime"):
+            bin_dir = base / lib / "bin"
+            if bin_dir.is_dir():
+                candidates.append(bin_dir)
+    if not candidates:
+        return
+    current = os.environ.get("PATH", "")
+    added = [str(p) for p in candidates if str(p) not in current]
+    if added:
+        os.environ["PATH"] = os.pathsep.join(added + [current])
+        log.debug("ASR: в PATH добавлены CUDA-библиотеки: %s", len(added))
+
+
+def _load_model(name: str, force_cpu: bool = False):
     """Ленивая загрузка модели: одна на процесс."""
     global _model, _model_name
     if _model is not None and _model_name == name:
         return _model
     from faster_whisper import WhisperModel
 
-    device = os.getenv("ASR_DEVICE", "cpu")
-    compute = os.getenv("ASR_COMPUTE_TYPE", "int8" if device == "cpu" else "float16")
+    device = "cpu" if force_cpu else os.getenv("ASR_DEVICE", "cpu")
+    compute = "int8" if device == "cpu" else os.getenv("ASR_COMPUTE_TYPE", "float16")
     threads = int(os.getenv("ASR_CPU_THREADS", "4"))
+    if device != "cpu":
+        _add_cuda_dlls()
     log.info("ASR: загружаю модель %s (device=%s, %s, потоков %s)", name, device, compute, threads)
-    _model = WhisperModel(name, device=device, compute_type=compute, cpu_threads=threads)
+    try:
+        _model = WhisperModel(name, device=device, compute_type=compute, cpu_threads=threads)
+    except Exception as exc:  # noqa: BLE001
+        # Нет CUDA-библиотек или драйвера — не теряем выпуск, работаем на CPU
+        if device != "cpu":
+            log.warning("ASR: не удалось поднять %s (%s) — переключаюсь на CPU", device, exc)
+            _model = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=threads)
+        else:
+            raise
     _model_name = name
     return _model
+
+
+def _transcribe(model, audio: Path) -> tuple[list[tuple[int, str]], object]:
+    """Прогоняет модель и собирает сегменты с отметками времени.
+
+    Язык не задаём: 24kz чередует русские и казахские выпуски, а жёсткий
+    language="ru" на казахском даёт мусор. После распознавания проверяем,
+    что язык русский — иначе видео отбрасывается вызывающим кодом.
+    """
+    segments_iter, info = model.transcribe(
+        str(audio), beam_size=DEFAULT_BEAM,
+        vad_filter=True, condition_on_previous_text=False,
+    )
+    segments: list[tuple[int, str]] = []
+    for seg in segments_iter:
+        text = seg.text.strip()
+        if text:
+            segments.append((int(seg.start * 1000), text))
+    return segments, info
 
 
 def download_audio(url: str, workdir: Path) -> Path | None:
@@ -107,18 +171,24 @@ def transcribe_url(url: str, duration_hint: int = 0, model_name: str | None = No
         log.info("ASR: аудио %.1f МБ, расшифровываю моделью %s", size_mb, name)
         try:
             model = _load_model(name)
-            segments_iter, info = model.transcribe(
-                str(audio), language="ru", beam_size=DEFAULT_BEAM,
-                vad_filter=True, condition_on_previous_text=False,
-            )
-            segments: list[tuple[int, str]] = []
-            for seg in segments_iter:
-                text = seg.text.strip()
-                if text:
-                    segments.append((int(seg.start * 1000), text))
+            segments, info = _transcribe(model, audio)
         except Exception as exc:  # noqa: BLE001
-            log.warning("ASR: расшифровка не удалась (%s)", exc)
-            return None
-    log.info("ASR: готово, фрагментов %s, символов %s, длительность %.0f c",
-             len(segments), sum(len(t) for _, t in segments), info.duration)
+            # Сбой возможен и при загрузке, и во время работы (нет CUDA-библиотек).
+            # Тогда честно повторяем на CPU, а не теряем видео.
+            if os.getenv("ASR_DEVICE", "cpu") != "cpu":
+                log.warning("ASR: сбой на %s (%s) — повтор на CPU",
+                            os.getenv("ASR_DEVICE"), exc)
+                try:
+                    reset_model()
+                    model = _load_model(name, force_cpu=True)
+                    segments, info = _transcribe(model, audio)
+                except Exception as exc2:  # noqa: BLE001
+                    log.warning("ASR: расшифровка не удалась и на CPU (%s)", exc2)
+                    return None
+            else:
+                log.warning("ASR: расшифровка не удалась (%s)", exc)
+                return None
+    log.info("ASR: готово, фрагментов %s, символов %s, длительность %.0f c, язык %s",
+             len(segments), sum(len(t) for _, t in segments), info.duration,
+             getattr(info, "language", "?"))
     return AsrResult(segments=segments, language=info.language, duration=info.duration)

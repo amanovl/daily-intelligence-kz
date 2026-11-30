@@ -58,6 +58,46 @@ def test_saved_parts_roundtrip(tmp_path):
     store.close()
 
 
+def test_rebuild_replaces_parts_instead_of_appending(tmp_path):
+    """Пересборка с меньшим числом частей не должна оставлять хвост старого выпуска."""
+    store = _store(tmp_path)
+    store.save_digest("2026-11-30", "built", ["a", "b", "c", "d", "e"], "m", 0, 0)
+    store.save_digest("2026-11-30", "built", ["новый1", "новый2"], "m", 0, 0)
+
+    parts = store.saved_parts("2026-11-30")
+    assert parts == ["новый1", "новый2"]
+
+
+def test_rebuild_keeps_parts_bound_to_real_digest(tmp_path):
+    """Части должны лежать в записи выпуска, а не в осиротевшей строке."""
+    import sqlite3
+
+    store = _store(tmp_path)
+    store.save_digest("2026-11-30", "built", ["текст"], "m", 0, 0)
+    store.save_digest("2026-11-30", "built", ["новый"], "m", 0, 0)
+
+    digest_id = store._digest_id("2026-11-30")
+    orphan = sqlite3.connect(store.path).execute(
+        "SELECT COUNT(*) FROM digest_parts WHERE digest_id != ?", (digest_id,)
+    ).fetchone()[0]
+    store.close()
+    assert orphan == 0
+
+
+def test_clear_videos_removes_only_that_day(tmp_path):
+    store = _store(tmp_path)
+    store.save_video("2026-11-30", "old", "u1", "Старый выпуск", "24kz", 600, [])
+    store.save_video("2026-11-30", "keep", "u2", "Новый выпуск", "24kz", 600, [])
+    store.save_video("2026-11-29", "prev", "u3", "Вчерашний", "24kz", 600, [])
+
+    store.clear_videos("2026-11-30")
+
+    ids = [r["video_id"] for r in store.videos_for_day("2026-11-30")]
+    assert ids == []
+    assert len(store.videos_for_day("2026-11-29")) == 1
+    store.close()
+
+
 def test_run_spend_accumulates(tmp_path):
     store = _store(tmp_path)
     run = store.start_run("2026-11-30")

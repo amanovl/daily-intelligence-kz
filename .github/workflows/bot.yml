@@ -41,6 +41,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_ALLOWED_USER_ID: ${{ secrets.TELEGRAM_ALLOWED_USER_ID }}
+          DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL || 'https://api-cdn.deploy.com/api/v1' }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek-ai/deepseek-v4.1-flash-1017' }}
+          DEEPSEEK_FALLBACK_MODEL: ${{ vars.DEEPSEEK_FALLBACK_MODEL || 'zai-org/glm-5.3-flash' }}
           TIMEZONE: Asia/Almaty
+          DAILY_SEND_TIME: "12:00"
           DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
         run: python -m app.bot

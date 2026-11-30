@@ -208,6 +208,11 @@ class Store:
         )
         self.conn.commit()
 
+    def clear_videos(self, day: str) -> None:
+        """Удаляет видео дня: пересборка не должна оставлять старые выпуски."""
+        self.conn.execute("DELETE FROM videos WHERE day = ?", (day,))
+        self.conn.commit()
+
     def videos_for_day(self, day: str) -> list[sqlite3.Row]:
         return list(self.conn.execute(
             "SELECT * FROM videos WHERE day = ? ORDER BY id", (day,)
@@ -235,7 +240,7 @@ class Store:
         self, day: str, status: str, parts: list[str], model: str,
         input_tokens: int, output_tokens: int,
     ) -> int:
-        cur = self.conn.execute(
+        self.conn.execute(
             """INSERT INTO digests (day, status, parts, chars, model, input_tokens, output_tokens, created_at)
                VALUES (?,?,?,?,?,?,?,?)
                ON CONFLICT(day) DO UPDATE SET status=excluded.status, parts=excluded.parts,
@@ -244,12 +249,17 @@ class Store:
             (day, status, len(parts), sum(len(p) for p in parts), model, input_tokens, output_tokens, _now_iso()),
         )
         self.conn.commit()
-        digest_id = int(cur.lastrowid) if cur.lastrowid else self._digest_id(day)
+        # lastrowid после ON CONFLICT DO UPDATE — это новый, никем не занятый id.
+        # Брать его нельзя: части ушли бы в осиротевшую запись, а выпуск
+        # остался бы без текста. Читаем настоящий id по дню.
+        digest_id = self._digest_id(day)
+        # Пересборка может дать меньше частей: без очистки «хвост» старого
+        # выпуска остаётся в базе и подмешивается в новый текст.
+        self.conn.execute("DELETE FROM digest_parts WHERE digest_id = ?", (digest_id,))
         for i, text in enumerate(parts, start=1):
             self.conn.execute(
                 """INSERT INTO digest_parts (digest_id, part_no, total, text, status)
-                   VALUES (?,?,?,?, 'pending')
-                   ON CONFLICT(digest_id, part_no) DO UPDATE SET text=excluded.text, total=excluded.total""",
+                   VALUES (?,?,?,?, 'pending')""",
                 (digest_id, i, len(parts), text),
             )
         self.conn.commit()

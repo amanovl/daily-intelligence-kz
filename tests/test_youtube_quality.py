@@ -58,3 +58,30 @@ def test_music_heavy_rejected():
     text = "[музыка] " * 200
     ok, reason = transcript_usable(_segs(text))
     assert not ok
+
+
+KAZAKH = ("Президент үкіметке су үнемдеу жұмыстарын жеделдетуді тапсырды. Осы мақсатқа екі жүз "
+          "миллиард теңгеден астам қаражат бөлінді. Ауыл шаруашылығы өндірушілері субсидия алады "
+          "және өңірлерде жаңа жобалар іске қосылады. Үкімет осы бағыттағы жұмыстарды тоқсан "
+          "сайын қарап отырады деп мәлімдеді. Сарапшылар бұл шешімді оң бағалап, су тапшылығы "
+          "мәселесін шешуге ықпал етеді деп есептейді. Өңір әкімдеріне нақты тапсырмалар берілді.")
+
+
+def test_kazakh_transcript_rejected():
+    ok, reason = transcript_usable(_segs(KAZAKH))
+    assert not ok
+    assert "казахский" in reason
+
+
+def test_detect_language():
+    from app.pipeline.youtube_link import detect_language
+
+    assert detect_language(_segs(GOOD)) == "ru"
+    assert detect_language(_segs(KAZAKH)) == "kk"
+    assert detect_language(_segs("The National Bank decided to keep the rate unchanged today")) == "en"
+
+
+def test_russian_with_kazakh_terms_passes():
+    text = GOOD + " Обсуждали су үнемдеу и аграрную политику в регионах."
+    ok, reason = transcript_usable(_segs(text))
+    assert ok, reason

@@ -191,6 +191,11 @@ CIRYLLIC_MIN_RATIO = 0.55
 TRANSCRIPT_MIN_CHARS = 400
 TOPIC_MIN_SCORE = 0.25
 
+# Казахские буквы, которых нет в русском алфавите. Их заметная доля
+# означает казахский текст: такой выпуск не годится для русской сводки.
+KAZAKH_ONLY = "әғқңөұүһі"
+KAZAKH_MAX_RATIO = 0.03
+
 
 def profile_keywords(profile: dict) -> list[str]:
     """Ключевые слова профиля для проверки тематики видео."""
@@ -213,6 +218,21 @@ def topic_relevance(segments: list[tuple[int, str]], keywords: list[str]) -> flo
     return hits / len(keywords)
 
 
+def detect_language(segments: list[tuple[int, str]]) -> str:
+    """Определяет язык расшифровки: ru, kk или en."""
+    text = " ".join(s for _, s in segments)
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return "unknown"
+    cyrillic = sum(1 for c in letters if "\u0400" <= c <= "\u04FF")
+    if cyrillic / len(letters) < CIRYLLIC_MIN_RATIO:
+        return "en"
+    kazakh = sum(1 for c in letters if c.lower() in KAZAKH_ONLY)
+    if kazakh / len(letters) > KAZAKH_MAX_RATIO:
+        return "kk"
+    return "ru"
+
+
 def transcript_usable(segments: list[tuple[int, str]]) -> tuple[bool, str]:
     """Отсеивает мусорные авто-субтитры (шум распознавания, чужой язык).
 
@@ -228,6 +248,9 @@ def transcript_usable(segments: list[tuple[int, str]]) -> tuple[bool, str]:
     ratio = cyrillic / len(letters)
     if ratio < CIRYLLIC_MIN_RATIO:
         return False, f"не русский текст (кириллица {ratio:.0%})"
+    kazakh = sum(1 for c in letters if c.lower() in KAZAKH_ONLY)
+    if kazakh / len(letters) > KAZAKH_MAX_RATIO:
+        return False, "казахский выпуск — сводка только на русском"
     words = [w for w in text.split() if len(w) > 2]
     if len(text) < TRANSCRIPT_MIN_CHARS or len(words) < 80:
         return False, f"слишком короткая расшифровка ({len(text)} символов)"

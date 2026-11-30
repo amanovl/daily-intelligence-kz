@@ -106,3 +106,58 @@ def test_fetch_transcript_with_asr_when_asr_unavailable(monkeypatch):
     monkeypatch.setattr(youtube, "fetch_transcript", lambda v, **k: [])
     monkeypatch.setattr(asr, "available", lambda: False)
     assert youtube.fetch_transcript_with_asr(video) == []
+
+
+def _fake_whisper(monkeypatch, fail_on_device: str | None):
+    """Подменяет faster_whisper: падает на заданном устройстве, работает на cpu."""
+    created: list[str] = []
+
+    class FakeSeg:
+        start = 1.0
+        text = "текст расшифровки"
+
+    class FakeInfo:
+        duration = 60.0
+        language = "ru"
+
+    class FakeModel:
+        def __init__(self, name, device="cpu", compute_type="int8", cpu_threads=4):
+            created.append(device)
+            self.device = device
+
+        def transcribe(self, *a, **k):
+            if self.device == fail_on_device:
+                raise RuntimeError("Library cublas64_12.dll is not found")
+            return iter([FakeSeg()]), FakeInfo()
+
+    monkeypatch.setitem(__import__("sys").modules, "faster_whisper",
+                        mock.Mock(WhisperModel=FakeModel))
+    monkeypatch.setattr(asr, "available", lambda: True)
+    monkeypatch.setattr(asr, "download_audio", lambda url, wd: Path(wd) / "a.m4a")
+    asr.reset_model()
+    return created
+
+
+def test_transcribe_falls_back_to_cpu_when_cuda_fails(monkeypatch, tmp_path):
+    created = _fake_whisper(monkeypatch, fail_on_device="cuda")
+    monkeypatch.setenv("ASR_DEVICE", "cuda")
+    (tmp_path / "a.m4a").write_bytes(b"x")
+    monkeypatch.setattr(asr.tempfile, "TemporaryDirectory",
+                        lambda **k: mock.MagicMock(
+                            __enter__=lambda s: str(tmp_path), __exit__=lambda *a: None))
+
+    result = asr.transcribe_url("https://youtu.be/abc", model_name="medium")
+    assert result is not None
+    assert result.segments
+    assert "cuda" in created and "cpu" in created
+
+
+def test_transcribe_returns_none_when_cpu_also_fails(monkeypatch, tmp_path):
+    _fake_whisper(monkeypatch, fail_on_device="cpu")
+    monkeypatch.setenv("ASR_DEVICE", "cpu")
+    (tmp_path / "a.m4a").write_bytes(b"x")
+    monkeypatch.setattr(asr.tempfile, "TemporaryDirectory",
+                        lambda **k: mock.MagicMock(
+                            __enter__=lambda s: str(tmp_path), __exit__=lambda *a: None))
+
+    assert asr.transcribe_url("https://youtu.be/abc", model_name="medium") is None

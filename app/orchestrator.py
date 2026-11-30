@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -22,6 +22,11 @@ from app.store import Store
 from app.telegram_format import chunk_for_telegram
 
 log = logging.getLogger(__name__)
+
+# Минимальная длительность видео, которое считаем выпуском: обзор дня, а не
+# отдельный сюжет. Порог заодно экономит запросы метаданных — на каждое видео
+# нужен отдельный запуск yt-dlp, а коротких сюжетов на каналах десятки.
+MIN_BROADCAST_SECONDS = 420
 
 WEEKDAYS_RU = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
 MONTHS_RU = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля",
@@ -90,48 +95,64 @@ class Orchestrator:
             system_prompt = (settings.config_dir / "system_prompt_ru.md").read_text(encoding="utf-8")
 
             collector = NewsCollector(client, lookback_hours=settings.digest_lookback_hours)
-            raw = collector.collect(profile, sources)
-            budget.add(*_drain(client))
-            stage = "select"
-            unique = dedupe(raw)
-            ranked = rank(unique, settings.min_relevance, sources)
-            candidates = [a for a in ranked if not self.store.article_seen(a.url)]
-            log.info("Кандидатов: %s → после дедупликации %s → новых %s", len(raw), len(unique), len(candidates))
-            for art in candidates[:60]:
-                self.store.upsert_article(art)
-
-            # Сюжеты из прессы нужны только как контекст к видео и как резерв.
-            # Их отсутствие не должно останавливать выпуск: видео важнее.
             evidence = EvidenceCollector(client, self.store)
-            stage = "cluster"
-            stories = []
-            if candidates:
-                stories = evidence.build_stories(candidates[:40], self.store.story_titles(30))
-                budget.add(*_drain(client))
-            if stories:
-                stage = "verify"
-                stories = evidence.verify(stories, max_stories=8)
-                budget.add(*_drain(client))
-            else:
-                log.info("Сюжетов из прессы нет — работаем только по видео")
 
+            # Видео первично: сначала находим и размечаем выпуски за сутки.
+            # Только если видео нет — тратим время на полную текстовую сводку.
             stage = "videos"
             video_digest = self._collect_video_digest(client, profile)
             budget.add(*_drain(client))
+
+            candidates = []
+            stories = []
             if not video_digest.has_content:
                 log.warning("Видео за сутки не найдено — собираю текстовую сводку")
                 video_digest = None
 
+                stage = "collect"
+                raw = collector.collect(profile, sources)
+                budget.add(*_drain(client))
+                stage = "select"
+                unique = dedupe(raw)
+                ranked = rank(unique, settings.min_relevance, sources)
+                candidates = [a for a in ranked if not self.store.article_seen(a.url)]
+                log.info("Кандидатов: %s → после дедупликации %s → новых %s",
+                         len(raw), len(unique), len(candidates))
+                for art in candidates[:60]:
+                    self.store.upsert_article(art)
+
+                if candidates:
+                    stage = "cluster"
+                    stories = evidence.build_stories(candidates[:40], self.store.story_titles(30))
+                    budget.add(*_drain(client))
+                if stories:
+                    stage = "verify"
+                    stories = evidence.verify(stories, max_stories=8)
+                    budget.add(*_drain(client))
+
             if video_digest is not None:
-                # Видео первично: текст — навигация по нему
+                # Текст — навигация по видео, а не пересказ
                 from app.pipeline.video_first import render_video_digest
 
                 text = render_video_digest(video_digest)
                 if not text.strip():
                     raise RuntimeError("Не удалось собрать видеосводку")
-                # Дополняем контекстом из статей, если он есть
+
+                # Контекст из прессы: лёгкий сбор, без полной верификации
                 stage = "context"
-                context_notes = self._build_context_notes(client, stories, video_digest)
+                try:
+                    raw = collector.collect(profile, sources)
+                    budget.add(*_drain(client))
+                    unique = dedupe(raw)
+                    ranked = rank(unique, settings.min_relevance, sources)
+                    candidates = [a for a in ranked if not self.store.article_seen(a.url)]
+                    for art in candidates[:60]:
+                        self.store.upsert_article(art)
+                except Exception as exc:  # noqa: BLE001
+                    log.info("Пресса недоступна (%s) — выпуск только по видео", exc)
+                    candidates = []
+
+                context_notes = self._build_context_notes(client, candidates, video_digest)
                 budget.add(*_drain(client))
                 if context_notes:
                     text = f"{text}\n\n{context_notes}"
@@ -159,6 +180,8 @@ class Orchestrator:
             for story in stories:
                 self.store.save_story(day, story)
             if video_digest is not None:
+                # Пересборка не должна оставлять видео прошлых прогонов
+                self.store.clear_videos(day)
                 for match in video_digest.matches:
                     self.store.save_video(day, match.video.video_id, match.video.url,
                                           match.video.title, match.video.channel,
@@ -195,9 +218,14 @@ class Orchestrator:
         channels = [str(c).strip() for c in (profile.get("youtube_channels") or []) if c]
         videos: list[Video] = []
         if channels:
-            videos = youtube.collect_channel_videos(channels, limit=15)
+            # 24kz выкладывает десятки коротких сюжетов между выпусками, поэтому
+            # утренний русский выпуск к полудню лежит глубоко в ленте (позиции 60-110).
+            # Смотрим далеко, но обогащаем только длинные видео: запрос метаданных
+            # на каждое видео — отдельный запуск yt-dlp, это дорого.
+            videos = youtube.collect_channel_videos(channels, limit=120)
             videos = [v for v in videos if youtube.is_news_broadcast(v.title)]
-            log.info("YouTube: новостных выпусков на каналах %s", len(videos))
+            videos = [v for v in videos if (v.duration or 0) >= MIN_BROADCAST_SECONDS]
+            log.info("YouTube: длинных новостных выпусков на каналах %s", len(videos))
 
         if not videos:
             log.info("YouTube: на отслеживаемых каналах выпусков нет")
@@ -205,16 +233,24 @@ class Orchestrator:
 
         # Свежесть: выпуск за последние сутки, с запасом на часовые пояса
         videos = youtube.filter_fresh(youtube.enrich_all(videos), max_days=2)
-        videos = [v for v in videos if v.duration and v.duration > 120]
+
+        # Язык по заголовку — уже после enrich: flat-playlist отдаёт английские
+        # локализованные заголовки, по ним русский выпуск не отличить.
+        before = len(videos)
+        videos = [v for v in videos if youtube.title_language(v.title) == "ru"]
+        if before != len(videos):
+            log.info("YouTube: отсеяно по языку %s из %s", before - len(videos), before)
+
         if not videos:
-            log.info("YouTube: свежих выпусков нет")
+            log.info("YouTube: свежих русских выпусков нет")
             return _empty_digest()
 
-        # Самые длинные — обычно полные выпуски, короткие — отдельные сюжеты
-        videos.sort(key=lambda v: (v.published_day or "", v.duration), reverse=True)
+        # Самые свежие — первыми: нужен последний вышедший выпуск
+        videos.sort(key=lambda v: v.published_at or datetime.min.replace(tzinfo=timezone.utc),
+                    reverse=True)
         return build_video_digest(client, videos)
 
-    def _build_context_notes(self, client: DeepSeekClient, stories, video_digest) -> str:
+    def _build_context_notes(self, client: DeepSeekClient, articles, video_digest) -> str:
         """Короткий текстовый контекст к событиям из видео.
 
         Не пересказывает видео, а добавляет то, чего в нём нет: цифры, фон,
@@ -222,12 +258,16 @@ class Orchestrator:
         """
         from app.pipeline.video_first import CONTEXT_PROMPT
 
-        if not stories or not video_digest.events:
+        if not articles or not video_digest.events:
             return ""
 
         event_titles = [e.title for e in video_digest.events]
-        payload = [{"title": s.title, "summary": s.summary[:300],
-                    "sources": s.domains[:3]} for s in stories[:12]]
+        payload = [
+            {"title": (getattr(a, "title", "") or "")[:160],
+             "summary": (getattr(a, "snippet", "") or "")[:300],
+             "sources": [getattr(a, "domain", "")] if getattr(a, "domain", "") else []}
+            for a in articles[:20]
+        ]
         prompt = CONTEXT_PROMPT.format(
             events="\n".join(f"- {t}" for t in event_titles),
             stories=_json_dump(payload),

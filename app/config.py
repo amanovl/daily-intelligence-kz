@@ -1,4 +1,4 @@
-"""Конфигурация из переменных окружения. Секреты читаются только здесь."""
+﻿"""Конфигурация из переменных окружения. Секреты читаются только здесь."""
 from __future__ import annotations
 
 import os
@@ -54,14 +54,14 @@ def _get_float(env: dict[str, str] | None, name: str, default: float) -> float:
 @dataclass(frozen=True)
 class Settings:
     deepseek_api_key: str = ""
-    deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_model: str = "deepseek-flash"
-    deepseek_fallback_model: str = "deepseek-v4-pro"
+    deepseek_base_url: str = "https://api-cdn.deploy.com/api/v1"
+    deepseek_model: str = "deepseek-ai/deepseek-v4.1-flash-1017"
+    deepseek_fallback_model: str = "zai-org/glm-5.3-flash"
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_allowed_user_id: str = ""
     timezone: str = "Asia/Almaty"
-    daily_send_time: str = "12:15"
+    daily_send_time: str = "11:30"
     dry_run: bool = True
     log_level: str = "INFO"
     state_dir: Path = ROOT / "state"
@@ -75,14 +75,14 @@ class Settings:
         """Загружает настройки. env подменяет os.environ (для тестов)."""
         return cls(
             deepseek_api_key=_get(env, "DEEPSEEK_API_KEY", ""),
-            deepseek_base_url=_get(env, "DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-            deepseek_model=_get(env, "DEEPSEEK_MODEL", "deepseek-flash"),
-            deepseek_fallback_model=_get(env, "DEEPSEEK_FALLBACK_MODEL", "deepseek-v4-pro"),
+            deepseek_base_url=_get(env, "DEEPSEEK_BASE_URL", "https://api-cdn.deploy.com/api/v1"),
+            deepseek_model=_get(env, "DEEPSEEK_MODEL", "deepseek-ai/deepseek-v4.1-flash-1017"),
+            deepseek_fallback_model=_get(env, "DEEPSEEK_FALLBACK_MODEL", "zai-org/glm-5.3-flash"),
             telegram_bot_token=_get(env, "TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=_get(env, "TELEGRAM_CHAT_ID", ""),
             telegram_allowed_user_id=_get(env, "TELEGRAM_ALLOWED_USER_ID", ""),
             timezone=_get(env, "TIMEZONE", "Asia/Almaty"),
-            daily_send_time=_get(env, "DAILY_SEND_TIME", "12:15"),
+            daily_send_time=_get(env, "DAILY_SEND_TIME", "11:30"),
             dry_run=_get_bool(env, "DRY_RUN", True),
             log_level=_get(env, "LOG_LEVEL", "INFO").upper(),
             state_dir=Path(_get(env, "STATE_DIR", str(ROOT / "state"))),

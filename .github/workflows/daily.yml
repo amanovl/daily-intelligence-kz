@@ -1,16 +1,26 @@
-name: Daily digest
+﻿name: Daily digest
 
 # Бесплатный запуск без сервера.
-# GitHub Actions cron всегда в UTC. Asia/Almaty = UTC+5 круглый год (без перехода на летнее время),
-# поэтому 12:00 по Алматы = 07:00 UTC.
-# Запуск в 12:00, а не в 12:15: сбор видео, расшифровка и разметка идут 30-40 минут,
-# поэтому к 12:15 выпуск уже готов — можно смотреть в обед.
-# ВАЖНО: GitHub может задержать запуск на 10-60 минут в час пик.
-# Если нужно точное время — уменьшите задержку через workflow_dispatch или используйте VPS (см. README).
+# GitHub Actions cron всегда в UTC. Asia/Almaty = UTC+5 круглый год (без перехода
+# на летнее время), поэтому 11:30 по Алматы = 06:30 UTC.
+#
+# ВАЖНО про время — проверено на реальных публикациях 24kz за 30.11.2026:
+#   эфир 08:00 -> на YouTube в 09:18
+#   эфир 10:00 -> на YouTube в 11:21
+#   эфир 12:00 -> на YouTube в 14:17
+# Канал выкладывает выпуски с задержкой 1,3-2,3 часа. Значит к 11:30 самый
+# свежий русский выпуск — тот, что вышел в эфир в 10:00. Он и берётся.
+#
+# Почему 11:30, а не 12:00. Русские выпуски 24kz идут без субтитров, поэтому
+# каждый расшифровывается на слух: ~12 минут CPU на 46-минутный выпуск.
+# Два выпуска + разметка + сводка ≈ 25-35 минут. Старт в 11:30 даёт готовый
+# выпуск к 12:00-12:05, то есть до обеда. Старт в 12:00 дал бы 12:35.
+# GitHub ставит в очередь тысячи задач на :00 и задерживает старт на 10-60
+# минут, поэтому минута 30, а не 0.
 
 on:
   schedule:
-    - cron: "0 7 * * *"
+    - cron: "30 6 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -69,9 +79,11 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_ALLOWED_USER_ID: ${{ secrets.TELEGRAM_ALLOWED_USER_ID }}
-          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek-flash' }}
+          DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL || 'https://api-cdn.deploy.com/api/v1' }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek-ai/deepseek-v4.1-flash-1017' }}
+          DEEPSEEK_FALLBACK_MODEL: ${{ vars.DEEPSEEK_FALLBACK_MODEL || 'zai-org/glm-5.3-flash' }}
           TIMEZONE: Asia/Almaty
-          DAILY_SEND_TIME: "12:00"
+          DAILY_SEND_TIME: "11:30"
           DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
           ASR_MODEL: ${{ vars.ASR_MODEL || 'medium' }}
           ASR_BEAM_SIZE: "1"

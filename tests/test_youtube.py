@@ -178,3 +178,83 @@ def test_render_videos_empty():
 def test_youtube_available_flag():
     # yt-dlp есть в PATH в CI и на рабочей машине; проверяем, что не падает
     assert isinstance(youtube.available(), bool)
+
+
+def test_title_language_russian():
+    assert youtube.title_language("Выпуск новостей 10:00 от 30.11.2026") == "ru"
+    assert youtube.title_language("Новости Казахстана | 30.11.2026") == "ru"
+    assert youtube.title_language("Главные новости | 27.11.2026") == "ru"
+
+
+def test_title_language_kazakh():
+    assert youtube.title_language("30 қараша 2026 жыл - 15:00 жаңалықтар топтамасы") == "kk"
+    assert youtube.title_language("Басты жаңалықтар | 27.11.2026") == "kk"
+    # «Басты» = «главные» по-казахски: латиницы в заголовке нет, но это не русский
+    assert youtube.title_language("Басты prime 28.11.2026") == "kk"
+    assert youtube.title_language("Жаңалықтар: Таңғы шығарылым 30.11.26") == "kk"
+
+
+def test_title_language_english():
+    assert youtube.title_language("2:00 PM News Bulletin for 11/30/2026") == "en"
+    assert youtube.title_language("Kazakhstan News | 11/30/2026") == "en"
+
+
+def test_title_language_empty():
+    assert youtube.title_language("") == "unknown"
+
+
+def test_enrich_prefers_exact_timestamp(monkeypatch):
+    """Точное время публикации важнее даты: выпуски 24kz идут каждые 2 часа."""
+    class Result:
+        returncode = 0
+        # 2026-11-30 10:00 по Алматы = 05:00 UTC = 1764478800
+        stdout = "20261130|2760|Телеканал 24kz|1764478800|1764478800\n"
+
+    monkeypatch.setattr(youtube, "_run", lambda *a, **k: Result())
+    video = youtube.Video(video_id="x", title="t", channel="", duration=0,
+                          url="https://youtu.be/x")
+    enriched = youtube.enrich_metadata(video)
+    assert enriched.published_at is not None
+    # Время сохранено, а не обнулено до полуночи
+    assert enriched.published_at.hour == 5
+    assert enriched.published_at.minute == 0
+    assert enriched.duration == 2760
+
+
+def test_enrich_falls_back_to_date(monkeypatch):
+    class Result:
+        returncode = 0
+        stdout = "20261130|600|Канал||\n"
+
+    monkeypatch.setattr(youtube, "_run", lambda *a, **k: Result())
+    video = youtube.Video(video_id="x", title="t", channel="", duration=0,
+                          url="https://youtu.be/x")
+    enriched = youtube.enrich_metadata(video)
+    assert enriched.published_at is not None
+    assert enriched.published_at.day == 30
+    assert enriched.duration == 600
+
+
+def test_enrich_replaces_english_flat_title(monkeypatch):
+    """flat-playlist отдаёт английский заголовок — enrich должен дать русский."""
+    class Result:
+        returncode = 0
+        stdout = "20261130|2760|Телеканал 24kz|1764478800|1764478800|Выпуск новостей 10:00 от 30.11.2026\n"
+
+    monkeypatch.setattr(youtube, "_run", lambda *a, **k: Result())
+    video = youtube.Video(video_id="x", title="10:00 AM News Bulletin", channel="",
+                          duration=0, url="https://youtu.be/x")
+    enriched = youtube.enrich_metadata(video)
+    assert enriched.title == "Выпуск новостей 10:00 от 30.11.2026"
+    assert youtube.title_language(enriched.title) == "ru"
+
+
+def test_enrich_keeps_title_when_print_lacks_it(monkeypatch):
+    class Result:
+        returncode = 0
+        stdout = "20261130|600|Канал||\n"
+
+    monkeypatch.setattr(youtube, "_run", lambda *a, **k: Result())
+    video = youtube.Video(video_id="x", title="Исходный заголовок", channel="",
+                          duration=0, url="https://youtu.be/x")
+    assert youtube.enrich_metadata(video).title == "Исходный заголовок"

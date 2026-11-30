@@ -129,26 +129,53 @@ def search_videos(queries: list[str], per_query: int = 8, max_days: int = 3) -> 
 
 
 def enrich_metadata(video: Video) -> Video:
-    """Дополняет дату публикации и длительность точными данными видео."""
+    """Дополняет дату, длительность, канал и НАСТОЯЩИЙ заголовок видео.
+
+    flat-playlist отдаёт английский локализованный заголовок, а полный запрос —
+    русский. Названия расходятся у большинства видео, поэтому фильтр языка
+    по заголовку из ленты работал бы неправильно: русский выпуск 24kz выглядел
+    как английский и выбрасывался.
+    """
     result = _run(
         ["--skip-download", "--no-warnings", "--print",
-         "%(upload_date)s|%(duration)s|%(channel)s", video.url],
+         "%(upload_date)s|%(duration)s|%(channel)s|%(release_timestamp)s|%(timestamp)s|%(title)s",
+         video.url],
         SEARCH_TIMEOUT,
     )
     if not result or result.returncode != 0:
         return video
-    parts = (result.stdout or "").strip().split("|")
+    # Заголовок может содержать «|», поэтому режем максимум 6 частей
+    parts = (result.stdout or "").strip().split("|", 5)
     if len(parts) < 3:
         return video
     raw_date, raw_duration, channel = parts[0], parts[1], parts[2]
-    if re.fullmatch(r"\d{8}", raw_date or ""):
-        try:
-            video.published_at = datetime.strptime(raw_date, "%Y%m%d").replace(tzinfo=timezone.utc)
-        except ValueError:
-            pass
+    raw_release = parts[3] if len(parts) > 3 else ""
+    raw_ts = parts[4] if len(parts) > 4 else ""
+    raw_title = parts[5].strip() if len(parts) > 5 else ""
+
+    if raw_title and raw_title != "NA":
+        video.title = raw_title
+
+    # Точное время публикации важнее даты: выпуски 24kz выходят каждые
+    # два часа, и по одной дате нельзя понять, утренний это выпуск или вечерний.
+    for raw in (raw_release, raw_ts):
+        stamp = (raw or "").strip()
+        if stamp.isdigit() and int(stamp) > 0:
+            try:
+                video.published_at = datetime.fromtimestamp(int(stamp), tz=timezone.utc)
+                break
+            except (ValueError, OSError):
+                continue
+    else:
+        if re.fullmatch(r"\d{8}", raw_date or ""):
+            try:
+                video.published_at = datetime.strptime(raw_date, "%Y%m%d").replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+
     if raw_duration.isdigit():
         video.duration = int(raw_duration)
-    if channel:
+    if channel and channel != "NA":
         video.channel = channel
     return video
 
@@ -202,6 +229,34 @@ def is_news_broadcast(title: str) -> bool:
         "итоги", "обзор", "выпуск", "broadcast", "edition", "сводка",
     )
     return any(marker in text for marker in markers)
+
+
+# Казахские буквы, которых нет в русском алфавите
+KAZAKH_ONLY_LETTERS = "әғқңөұүһі"
+
+
+def title_language(title: str) -> str:
+    """Язык по заголовку: ru, kk, en.
+
+    Дешёвая проверка до расшифровки: казахский выпуск 24kz не нужно
+    расшифровывать 12 минут, чтобы потом выбросить.
+    """
+    text = (title or "").lower()
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return "unknown"
+    cyrillic = sum(1 for c in letters if "\u0400" <= c <= "\u04FF")
+    if cyrillic == 0:
+        return "en"
+    kazakh = sum(1 for c in letters if c in KAZAKH_ONLY_LETTERS)
+    if kazakh and kazakh / len(letters) > 0.03:
+        return "kk"
+    # «Басты» — казахское «главные»; в русском заголовке его не бывает
+    kazakh_words = ("жыл", "жаңа", "топтамасы", "күні", "айы", "басты", "шығарылым",
+                    "күндізгі", "таңғы", "кешкі")
+    if any(word in text for word in kazakh_words):
+        return "kk"
+    return "ru"
 
 
 def enrich_all(videos: list[Video], max_workers: int = 4) -> list[Video]:
