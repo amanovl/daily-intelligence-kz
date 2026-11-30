@@ -12,8 +12,8 @@
   "delivery": {
     "channel": "telegram_private_chat",
     "frequency": "daily",
-    "time": "12:15",
-    "time_note": "Унаследовано из ранее выбранного времени новостной сводки; можно изменить.",
+    "time": "12:00",
+    "time_note": "Запуск в 12:00 по Алматы: сбор и расшифровка видео занимают 30-40 минут, поэтому к 12:15 выпуск уже готов.",
     "format": "long_form_text",
     "generated_images": false,
     "include_source_links": true,

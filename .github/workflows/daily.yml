@@ -2,13 +2,15 @@ name: Daily digest
 
 # Бесплатный запуск без сервера.
 # GitHub Actions cron всегда в UTC. Asia/Almaty = UTC+5 круглый год (без перехода на летнее время),
-# поэтому 12:15 по Алматы = 07:15 UTC.
+# поэтому 12:00 по Алматы = 07:00 UTC.
+# Запуск в 12:00, а не в 12:15: сбор видео, расшифровка и разметка идут 30-40 минут,
+# поэтому к 12:15 выпуск уже готов — можно смотреть в обед.
 # ВАЖНО: GitHub может задержать запуск на 10-60 минут в час пик.
 # Если нужно точное время — уменьшите задержку через workflow_dispatch или используйте VPS (см. README).
 
 on:
   schedule:
-    - cron: "15 7 * * *"
+    - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -69,7 +71,7 @@ jobs:
           TELEGRAM_ALLOWED_USER_ID: ${{ secrets.TELEGRAM_ALLOWED_USER_ID }}
           DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek-flash' }}
           TIMEZONE: Asia/Almaty
-          DAILY_SEND_TIME: "12:15"
+          DAILY_SEND_TIME: "12:00"
           DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
           ASR_MODEL: ${{ vars.ASR_MODEL || 'medium' }}
           ASR_BEAM_SIZE: "1"
